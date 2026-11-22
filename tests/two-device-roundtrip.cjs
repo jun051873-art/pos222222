@@ -1,0 +1,27 @@
+const assert=require('node:assert/strict');
+const {fixture,server}=require('./fixtures.cjs');
+(async()=>{
+ const tablet=fixture(),phone=fixture(),A=tablet.store,B=phone.store;
+ const cloud=server(tablet,null);phone.ctx.fetch=tablet.ctx.fetch;
+ await A.checkout(tablet.input('tablet-order'));
+ await A.cloudBackup(A.all().settings,true);
+ const initial=[...cloud.versions].map(([key,d])=>[key,JSON.stringify(d)]);
+ await B.restore(await B.cloudDownload(B.all().settings));
+ assert.equal(B.all().transactions.length,1);
+ const newCustomer={id:'phone-customer',name:'手機新客',visits:0,totalSpend:0};
+ await B.set('salon_customers',prev=>[...prev,newCustomer],B.all().customers);
+ await B.cloudSync(true);await A.cloudSync(true);
+ assert.ok(A.all().customers.some(c=>c.id==='phone-customer'));
+ phone.ctx.navigator.onLine=false;
+ const second=phone.input('phone-offline-order');second.items=[{...B.all().services[0],cartId:'offline-line',stylistId:'s1'}];
+ await B.checkout(second);await B.cloudSync(true);
+ assert.equal(A.all().transactions.length,1);
+ phone.ctx.navigator.onLine=true;await B.cloudSync(true);await A.cloudSync(true);
+ assert.deepEqual(Array.from(A.all().transactions,t=>t.id).sort(),['phone-offline-order','tablet-order']);
+ const allBefore=JSON.stringify([...cloud.versions]);await A.cloudSync(true);await B.cloudSync(true);
+ assert.equal(JSON.stringify([...cloud.versions]),allBefore,'idle synchronization creates no extra version');
+ for(const [key,content] of initial)assert.equal(JSON.stringify(cloud.versions.get(key)),content,'existing versions stay untouched');
+ const fresh=fixture();fresh.ctx.fetch=tablet.ctx.fetch;await fresh.store.restore(await fresh.store.cloudDownload(fresh.store.all().settings));
+ assert.equal(fresh.store.all().transactions.length,2);
+ console.log('PASS two independent devices: backup, restore, bidirectional customers, offline checkout, reconnect and fresh-device restore');
+})().catch(e=>{console.error(e);process.exitCode=1});

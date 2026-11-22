@@ -88,16 +88,17 @@ function validateBackup(data){
  for(const c of data.customers){if(typeof(c.name||c.Name)!=='string'||!(c.name||c.Name).trim())throw Error('備份包含不完整顧客資料');const n=customerRecord(c);money(n.totalSpend);if(!Number.isInteger(n.visits)||n.visits<0)throw Error('顧客累積次數格式錯誤');}
  for(const t of data.transactions){if(!dateTime(t.date)||!Array.isArray(t.items)||!t.items.length)throw Error('備份訂單缺少日期或明細，未覆蓋任何資料');money(t.total);for(const i of t.items){if(!i||!Number.isFinite(Number(i.price)))throw Error('訂單明細金額不完整');if(itemAmount(i)<0)throw Error('訂單折扣超過售價');money(i.cost||0);}}
  for(const e of data.expenses||[]){money(e.amount);if(!dateTime(e.date))throw Error('支出日期不完整');}
- validateBusiness(data);return data;
+ const normalized={...data};
+ for(const key of ['expenses','inventoryLogs','pendingOrders','walletEntries','businessEvents'])if(normalized[key]===undefined)normalized[key]=[];
+ validateBusiness(normalized);return normalized;
 }
-async function restore(data){validateBackup(data);return transaction(()=>{
+async function restore(data){const downloaded=downloadVersions.get(data);data=validateBackup(data);return transaction(()=>{
  const current=all();for(const entry of current.businessEvents){if(!(data.businessEvents||[]).some(e=>e.id===entry.id&&equivalent(e,entry)))throw Error('備份缺少或變更既有營運帳本，已停止還原');}const existingWallet=current.walletEntries;for(const entry of existingWallet){if(!(data.walletEntries||[]).some(e=>e.id===entry.id&&equivalent(e,entry)))throw Error('此備份缺少已發生的儲值紀錄，為防止重複花用，禁止還原。請使用包含最新儲值紀錄的完整備份');}
  // Compact only this POS's existing values, replacing each with equivalent data.
  // This also reclaims oversized snapshots left by a previous failed restore.
  for(const key of [...Object.values(DATA),DRAFT,PREFIX+'before-restore']){const raw=localStorage.getItem(key);if(raw){const packed=codec.stringify(codec.parse(raw));if(packed.length<raw.length)localStorage.setItem(key,packed);}}
  const after={[PREFIX+'before-restore']:backupPayload()};for(const [name,key]of Object.entries(DATA))after[key]=data[name]??(name==='settings'?{}:[]);after[DATA.customers]=data.customers.map(customerRecord);after[DRAFT]=data.draft||null;
  // Restoring another device's preferences must not enable uploads from this device.
- const downloaded=downloadVersions.get(data);
  after[DATA.settings]={...after[DATA.settings],...(downloaded?.settings||{}),autoCloudBackup:false,autoSync:false};
  if(downloaded)after[syncBaseKey(downloaded.settings)]=data;
  if(downloaded)after[cloudMetaKey(downloaded.settings)]={at:new Date().toISOString(),updateTime:downloaded.updateTime,confirmed:true,versionId:downloaded.versionId};
@@ -397,7 +398,7 @@ function helperSnapshot(item,d){
  if(!Array.isArray(item.helpers))throw Error('協助分配格式錯誤');if(item.isProduct&&item.helpers.length)throw Error('商品不分配服務協助費');const seen=new Set();
  return item.helpers.map(h=>{const staff=d.stylists.find(s=>!s.archived&&same(s.id,h.id));if(!staff||same(staff.id,item.stylistId)||seen.has(String(staff.id)))throw Error('協助人員不可重複、停用或與主設計師相同');seen.add(String(staff.id));const amount=money(h.amount);return {id:staff.id,name:staff.name,amount};});
 }
-function activeSalaries(d=all()){const cancelled=new Set(d.businessEvents.filter(e=>e.kind==='salaryCancel').map(e=>e.salaryId));return d.businessEvents.filter(e=>e.kind==='salary'&&!cancelled.has(e.id));}
+function activeSalaries(d=all()){const events=d.businessEvents===undefined?[]:d.businessEvents;if(!Array.isArray(events))throw Error('businessEvents資料格式錯誤');const cancelled=new Set(events.filter(e=>e.kind==='salaryCancel').map(e=>e.salaryId));return events.filter(e=>e.kind==='salary'&&!cancelled.has(e.id));}
 function cancelSalary(input){return transaction(d=>{const existing=d.businessEvents.find(e=>e.kind==='salaryCancel'&&e.salaryId===input.salaryId);if(existing)return existing;const salary=activeSalaries(d).find(e=>e.id===input.salaryId);if(!salary)throw Error('找不到有效薪資條');if(d.businessEvents.some(e=>e.kind==='salaryPay'&&e.salaryId===salary.id))throw Error('已付款薪資請以補發／收回更正');return appendEvent(d,{id:'cancel:'+salary.id,kind:'salaryCancel',salaryId:salary.id,staffId:salary.staffId,date:new Date().toISOString(),reason:reasonText(input.reason)});});}
 function assertLegacyReconciled(d,staffId,month){for(const [m,lock] of Object.entries(d.settings.payrollLocks||{})){if(m<=month&&lock.rows?.some(s=>same(s.id,staffId))&&!d.businessEvents.some(e=>e.kind==='legacyPayroll'&&e.month===m&&same(e.staffId,staffId)))throw Error(m+' 舊薪資尚未銜接，請先核對已抵扣借支');}}
 function reconcileLegacyPayroll(input){return transaction(d=>{const key='legacy-payroll:'+input.month+':'+input.staffId;if(d.businessEvents.some(e=>e.id===key))return;const lock=d.settings.payrollLocks?.[input.month],row=lock?.rows?.find(s=>same(s.id,input.staffId));if(!row||JSON.stringify(row)!==input.expected)throw Error('舊薪資資料已變更');const selected=new Set(input.advanceIds||[]),advances=d.expenses.filter(e=>selected.has(String(e.id)));if(advances.length!==selected.size||advances.some(e=>e.archived||e.type!=='員工借支'||!same(e.staffId||e.relatedStaffId,input.staffId)||day(e.date)>monthBounds(input.month).to))throw Error('借支選擇無效');if(round(advances.reduce((n,e)=>n+Number(e.amount),0))!==round(row.advanceTotal||0))throw Error('勾選借支合計必須等於舊結算借支');return appendEvent(d,{id:key,kind:'legacyPayroll',staffId:input.staffId,month:input.month,date:new Date().toISOString(),advanceIds:[...selected],chargeIds:[],reason:reasonText(input.reason),snapshot:row});});}
