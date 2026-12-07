@@ -3,6 +3,28 @@ const root=path.resolve(__dirname,'..');
 function fixture(){const data=new Map();let failKey='',quota=Infinity;const localStorage={getItem:k=>data.get(k)??null,setItem(k,v){if(k===failKey){failKey='';throw Error('quota test');}const total=[...data].reduce((n,[key,value])=>n+(key===k?0:key.length+value.length),0)+k.length+String(v).length;if(total>quota){const e=Error('The quota has been exceeded.');e.name='QuotaExceededError';throw e;}data.set(k,String(v));},removeItem:k=>data.delete(k)};const set=(k,v)=>localStorage.setItem(k,JSON.stringify(v));const ctx={localStorage,navigator:{locks:{request:async(k,f)=>f()}},crypto,TextEncoder,TextDecoder,Uint8Array,btoa,atob,Event,CustomEvent:class{},setTimeout,clearTimeout,Intl,console,addEventListener(){},dispatchEvent(){}};ctx.window=ctx;for(const file of ['vendor/fflate-0.8.2.min.js','self-pos-storage.js','self-pos-core.js'])vm.runInNewContext(fs.readFileSync(path.join(root,file),'utf8'),ctx);vm.runInNewContext(fs.readFileSync(path.join(root,'self-pos-runtime.js'),'utf8'),ctx);set('salon_settings',{shopID:'test',syncToken:'test-key',commissionRates:{剪髮:50,產品:10},deductCostBeforeCommission:true});set('salon_services',[{id:'cut',name:'剪髮',price:600,cost:20,isProduct:false,category:'剪髮',stock:null},{id:'p',name:'洗髮精',price:800,cost:400,isProduct:true,category:'產品',stock:3}]);set('salon_stylists',[{id:'s1',name:'甲',useGlobalCommission:true},{id:'s2',name:'乙',useGlobalCommission:false,commissionRate:40}]);set('salon_customers',[{id:'c',name:'顧客',visits:2,totalSpend:1000}]);for(const k of ['salon_transactions','salon_pending_orders','salon_inventory_logs','salon_expenses'])set(k,[]);const store=ctx.SalonStore;return {ctx,set,store,data,fail:k=>failKey=k,quota:n=>quota=n,input:(id='one')=>({id,items:[{...store.all().services[0],cartId:'line1',stylistId:'s1'},{...store.all().services[1],cartId:'line2',stylistId:'s1'}],stylistId:'s1',customerId:'c',date:'2026-10-01T07:30',paymentMethod:'現金'})};}
 (async()=>{
  let f=fixture(),S=f.store,o=await S.checkout(f.input());assert.equal(o.total,1400);assert.equal(S.all().services[1].stock,2);assert.equal(S.all().customers[0].totalSpend,2400);await S.checkout(f.input());assert.equal(S.all().transactions.length,1);assert.equal(S.all().customers[0].visits,3);console.log('PASS atomic checkout and same-draft retry are idempotent');
+ const guest=fixture(),G=guest.store;
+ guest.set('salon_customers',[{id:'legacy',Name:'同名散客',Phone:'0900-111-222',Visits:4,TotalSpend:2400},{id:'archived',Name:'封存顧客',Phone:'0900-333-444',archived:true}]);
+ const customerBytes=guest.data.get('salon_customers');
+ guest.fail('salon_customers');
+ const guestOrder=await G.checkout({...guest.input('guest'),customerId:null,customerName:'同名散客'});
+ assert.equal(guestOrder.customerId,null);
+ assert.equal(guestOrder.customerName,'同名散客');
+ assert.equal(guest.data.get('salon_customers'),customerBytes);
+ guest.fail('');
+ await assert.rejects(G.saveCustomer({name:'測試',phone:'0900-000-999'}),/確認新增/);
+ await assert.rejects(G.saveCustomer({name:'測試',phone:'＋８８６ ９００ １１１ ２２２'},{confirmCreate:true}),/相同電話/);
+ await assert.rejects(G.saveCustomer({name:'測試',phone:'0900333444'},{confirmCreate:true}),/已封存/);
+ const create={confirmCreate:true,requirePhone:true};
+ const results=await Promise.allSettled([G.saveCustomer({name:'新客',phone:'0900-000-999'},create),G.saveCustomer({name:'新客',phone:'+886 900 000 999'},create)]);
+ assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+ assert.match(results.find(result=>result.status==='rejected').reason.message,/相同電話/);
+ assert.equal(G.all().customers.length,3);
+ const member=await G.checkout({...guest.input('legacy-customer'),customerId:'legacy'});
+ assert.equal(member.customerName,'同名散客');
+ assert.equal(G.all().customers.find(c=>c.id==='legacy').visits,5);
+ console.log('PASS guest checkout never writes the customer list; confirmed creation checks legacy and concurrent duplicates');
+
  await S.reviseOrder({...o,mainStylistId:'s2',items:[o.items[0]]});assert.equal(S.all().services[1].stock,3);assert.equal(S.all().transactions[0].items[0].stylistId,'s2');assert.equal(S.all().transactions[0].items[0].commissionRate,40);assert.equal(S.all().customers[0].totalSpend,1600);await S.reviseOrder(S.all().transactions[0],true);assert.equal(S.all().customers[0].totalSpend,1000);assert.equal(S.all().customers[0].visits,2);console.log('PASS revise/delete synchronizes inventory, customer totals and stylist');
  f=fixture();S=f.store;f.set('salon_services',S.all().services.map(s=>({...s,stock:0})));await assert.rejects(S.checkout(f.input()),/庫存不足/);assert.equal(S.all().transactions.length,0);assert.equal(S.all().customers[0].visits,2);console.log('PASS rejected checkout leaves data unchanged');
  f=fixture();S=f.store;f.fail('salon_services');await assert.rejects(S.checkout(f.input()),/儲存未完成/);assert.ok(f.data.has(f.ctx.AetherPosBridge.PREFIX+'journal'));await S.checkout(f.input());assert.equal(S.all().transactions.length,1);assert.equal(S.all().services[1].stock,2);assert.equal(S.all().customers[0].visits,3);console.log('PASS interrupted commit recovers exactly once');
