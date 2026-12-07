@@ -27,6 +27,35 @@ function atomic(after){
 function transaction(build){const run=()=>new Promise(resolve=>setTimeout(resolve,0)).then(()=>{const work=()=>{B.recover();return build(all());};return navigator.locks?navigator.locks.request('salon_transactions-write',work):work();});const result=sequence.then(run);sequence=result.catch(()=>{});return result;}
 function set(key,next,expected){return transaction(()=>{const prev=read(key,expected);if(typeof next!=='function'&&JSON.stringify(prev)!==JSON.stringify(expected))throw Error('資料剛在另一個分頁更新，請重新核對再儲存。');let value=typeof next==='function'?next(prev):next;if(['salon_services','salon_customers','salon_stylists','salon_expenses'].includes(key)&&Array.isArray(prev)&&Array.isArray(value)){const ids=new Set(value.map(x=>String(x.id)));value=[...value,...prev.filter(x=>!ids.has(String(x.id))).map(x=>({...x,archived:true,archivedAt:x.archivedAt||new Date().toISOString()}))];}atomic({[key]:value});});}
 const id=()=>crypto.randomUUID();
+function customerPhoneKey(value){
+ const text=String(value??'').normalize('NFKC').trim();
+ return text.replace(/^\+886[\s-]*\(?0?\)?/,'0').replace(/\D/g,'');
+}
+function saveCustomer(input,{confirmCreate=false,requirePhone=false}={}){
+ return transaction(d=>{
+  const old=input.id?d.customers.find(c=>String(c.id)===String(input.id)&&!c.archived):null;
+  if(input.id&&!old)throw Error('顧客資料已變更，請重新開啟編輯');
+  if(!old&&confirmCreate!==true)throw Error('請先確認新增顧客資料');
+  const name=String(input.name??'').trim(),phone=String(input.phone??'').trim(),phoneKey=customerPhoneKey(phone);
+  if(!name)throw Error('請填寫顧客姓名');
+  const previousPhone=old?customerRecord(old).phone:'';
+  if((requirePhone||(phone&&phone!==previousPhone))&&!phoneKey)throw Error('請填寫有效電話');
+  if(phoneKey&&(!old||customerPhoneKey(previousPhone)!==phoneKey)){
+   const matching=d.customers.filter(c=>c!==old&&customerPhoneKey(customerRecord(c).phone)===phoneKey);
+   if(matching.some(c=>!c.archived))throw Error('已有相同電話的顧客，請先搜尋並選取既有資料');
+   if(matching.length)throw Error('相同電話的顧客已封存，請先核對封存資料');
+  }
+  const profile={name,phone};
+  for(const key of ['gender','preferredStylistId','birthday','vipTierId','notes'])if(key in input)profile[key]=input[key];
+  const customer={...(old?customerRecord(old):{id:id(),visits:0,totalSpend:0,tags:[]}),...profile};
+  // Keep legacy aliases in sync when editing existing records.
+  if(old&&'Name' in old)customer.Name=name;
+  if(old&&'Phone' in old)customer.Phone=phone;
+  if(old&&'Gender' in old&&'gender' in profile)customer.Gender=profile.gender;
+  atomic({[DATA.customers]:old?d.customers.map(c=>c===old?customer:c):[...d.customers,customer]});
+  return customer;
+ });
+}
 function money(v){const n=Number(v);if(v===''||v===null||!Number.isFinite(n)||n<0||n>10000000)throw Error('金額必須為 0 至 10,000,000 的有效數字');return Math.round(n*100)/100;}
 let taipeiDateTime;
 function dateTime(value){const d=new Date(value);if(!Number.isFinite(d.getTime()))return '';taipeiDateTime??=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});return taipeiDateTime.format(d).replace(' ','T');}
@@ -39,20 +68,21 @@ function customerTotals(tx,customers){return customers.map(c=>{const orders=tx.f
 async function checkout(input){return transaction(d=>{
  const existing=d.transactions.find(t=>t.id===input.id);if(existing){const lines=items=>JSON.stringify(items.map(i=>[String(i.id),Number(i.price),Number(i.discount||0),String(i.stylistId)]));if(lines(existing.items)!==lines(input.items)||String(existing.customerId||'')!==String(input.customerId||'')||existing.paymentMethod!==input.paymentMethod||dateTime(existing.date)!==dateTime(input.date.length===16?input.date+':00+08:00':input.date))throw Error('此草稿已在另一個分頁完成，內容與目前畫面不同；請先查單，未重複入帳');return existing;}
  if(!input.items.length)throw Error('請先加入服務或商品');if(!input.stylistId)throw Error('請選擇設計師');
- d.customers=d.customers.map(customerRecord);const st=d.stylists.find(s=>!s.archived&&String(s.id)===String(input.stylistId));if(!st)throw Error('設計師資料已變更，請重新選擇');
+ const st=d.stylists.find(s=>!s.archived&&String(s.id)===String(input.stylistId));if(!st)throw Error('設計師資料已變更，請重新選擇');
  const settings=d.settings;const items=input.items.map(i=>{const price=money(i.price),discount=money(i.discount||0);money(i.cost||0);if(discount>price)throw Error('折扣不能大於售價');const person=d.stylists.find(s=>!s.archived&&String(s.id)===String(i.stylistId));if(!person)throw Error('項目設計師已停用或刪除，請重新選擇');const rate=i.commissionOverride!==undefined&&i.commissionOverride!==''?Number(i.commissionOverride):i.isProduct&&person.productCommissionRate!==undefined?Number(person.productCommissionRate):person.useGlobalCommission?Number(settings.commissionRates?.[i.category]||0):Number(person.commissionRate||0);if(!Number.isFinite(rate)||rate<0||rate>100)throw Error('抽成比例需在0至100之間，請先核對人員或分類設定');return {...i,price,discount,stylistId:person.id,stylistName:person.name,commissionRate:rate,commissionModel:'net-v2',assistantFee:i.assistantId&&!i.isProduct&&String(i.assistantId)!==String(i.stylistId)?(i.assistantFeeMode==='percent'?money(round((price-discount)*money(i.assistantFeeValue||0)/100)):money(i.assistantFeeValue??settings.assistantFee??0)):0,deductCost:!!settings.deductCostBeforeCommission};});
  for(const item of items){if(item.helpers!==undefined){item.helpers=helperSnapshot(item,d);item.assistantFee=round(item.helpers.reduce((n,h)=>n+h.amount,0));item.assistantId='';item.assistantName='';}}
  const needed={};for(const i of items)if(i.isProduct)needed[i.id]=(needed[i.id]||0)+1;
  const services=d.services.map(s=>{if(!needed[s.id])return s;if(s.archived)throw Error('商品已停用，請移除後重新選擇');const stock=Number(s.stock);if(!Number.isInteger(stock)||stock<needed[s.id])throw Error(s.name+'庫存不足，請重新核對');delete needed[s.id];return {...s,stock:stock-items.filter(i=>i.isProduct&&String(i.id)===String(s.id)).length};});
  if(Object.keys(needed).length)throw Error('有商品已刪除，請重新核對');
- const customer=input.customerId?d.customers.find(c=>!c.archived&&String(c.id)===String(input.customerId)):null;if(input.customerId&&!customer)throw Error('顧客資料已變更，請重新選擇');
+ const matchedCustomer=input.customerId?d.customers.find(c=>!c.archived&&String(c.id)===String(input.customerId)):null;if(input.customerId&&!matchedCustomer)throw Error('顧客資料已變更，請重新選擇');
+ const customer=matchedCustomer?customerRecord(matchedCustomer):null;
  if(!dateTime(input.date))throw Error('請填寫正確日期');
  const order={id:input.id,date:input.date.length===16?input.date+':00+08:00':input.date,createdAt:new Date().toISOString(),items,total:Math.round(items.reduce((n,i)=>n+itemAmount(i),0)*100)/100,paymentMethod:input.paymentMethod,mainStylistId:st.id,customerId:customer?.id||null,customerName:customer?.name||input.customerName||'散客',customerGender:customer?.gender||input.gender||'未填寫'};
  order.receipt={amount:order.total,date:order.createdAt,method:order.paymentMethod};
  let walletEntries=d.walletEntries;if(input.paymentMethod==='儲值金'){requireWalletOwner(d.settings);if(!customer)throw Error('儲值扣款請先選擇會員');if(walletBalance(customer.id,d.walletEntries)<order.total)throw Error('儲值餘額不足，未完成結帳');order.walletPaid=order.total;const parts=walletParts(customer.id,d.walletEntries);const bonus=settings.walletBonusFirst?Math.min(parts.bonus,order.total):round(order.total-Math.min(parts.principal,order.total)),principal=round(order.total-bonus);walletEntries=[...d.walletEntries,{id:'debit:'+order.id,customerId:customer.id,date:order.createdAt,amount:-order.total,principal:-principal,bonus:-bonus,kind:'consume',orderId:order.id}];}
  const tx=[order,...d.transactions];const logs=items.filter(i=>i.isProduct).map(i=>({id:id(),date:order.date,type:'銷售',itemId:i.id,itemName:i.name,qty:1,cost:i.cost,note:'訂單 #'+order.id.slice(0,8),operator:st.name}));
- const customers=customer?d.customers.map(c=>c.id===customer.id?{...c,visits:Number(c.visits||0)+1,totalSpend:money(Number(c.totalSpend||0)+order.total)}:c):d.customers;
- atomic({salon_wallet_entries:walletEntries,salon_transactions:tx,salon_services:services,salon_customers:customers,salon_inventory_logs:[...logs,...d.inventoryLogs],salon_pending_orders:d.pendingOrders.filter(o=>o.id!==input.pendingId),[DRAFT]:null});return order;
+ const customerUpdate=customer?{[DATA.customers]:d.customers.map(c=>c===matchedCustomer?{...customer,visits:customer.visits+1,totalSpend:money(customer.totalSpend+order.total)}:c)}:{};
+ atomic({salon_wallet_entries:walletEntries,salon_transactions:tx,salon_services:services,...customerUpdate,salon_inventory_logs:[...logs,...d.inventoryLogs],salon_pending_orders:d.pendingOrders.filter(o=>o.id!==input.pendingId),[DRAFT]:null});return order;
 });}
 async function savePending(draft,note,pendingId){return transaction(d=>{const existing=d.pendingOrders.find(o=>o.id===pendingId);const p={...draft,id:existing?.id||id(),time:existing?.time||new Date().toISOString(),note,custName:draft.selectedCustomer?.name||draft.adHocCustomerName||'散客'};atomic({salon_pending_orders:[...d.pendingOrders.filter(o=>o.id!==p.id),p],[DRAFT]:null});return p;});}
 async function inventory(input){return transaction(d=>{
@@ -429,5 +459,5 @@ function scheduleCloud(){clearTimeout(cloudTimer);const settings=read(DATA.setti
 root.addEventListener?.('storage',e=>{if(e.key){cache.delete(e.key);emit(e.key);}else for(const key of listeners.keys()){cache.delete(key);emit(key);}});
 root.addEventListener?.('salon-local-update',e=>{cache.delete(e.key);emit(e.key);});
 root.addEventListener?.('online',()=>{scheduleCloud();});
-Object.assign(root,{SalonStore:{DATA,DRAFT,PREFIX,read,subscribe,set,all,atomic,transaction,checkout,savePending,inventory,reviseOrder,money,day,dateTime,itemCost,draftSave,draftRead,backupPayload:()=>{accessRequire('backup');return backupPayload();},validateBackup,restore:data=>{accessRequire('backup');return restore(data);},cloudBackup,cloudDownload,cloudVersions,cloudSync,startSync,mergeData,versionTips,financials,lineFinancials,walletBalance,walletTopup,walletAdjust,walletOwnerId,claimWalletDevice,helperSnapshot,activeSalaries,cancelSalary,reconcileLegacyPayroll,vipDiscount,businessOrder,settleOrder,businessDue,orderReceipt,businessCash,recordWork,saveSalary,paySalary,correctSalary,salaryDraft,monthlyBusiness,walletParts,validateBusiness,cloudSubscribe,cloudSnapshot:()=>cloudState}});
+Object.assign(root,{SalonStore:{DATA,DRAFT,PREFIX,read,subscribe,set,all,atomic,transaction,customerPhoneKey,saveCustomer,checkout,savePending,inventory,reviseOrder,money,day,dateTime,itemCost,draftSave,draftRead,backupPayload:()=>{accessRequire('backup');return backupPayload();},validateBackup,restore:data=>{accessRequire('backup');return restore(data);},cloudBackup,cloudDownload,cloudVersions,cloudSync,startSync,mergeData,versionTips,financials,lineFinancials,walletBalance,walletTopup,walletAdjust,walletOwnerId,claimWalletDevice,helperSnapshot,activeSalaries,cancelSalary,reconcileLegacyPayroll,vipDiscount,businessOrder,settleOrder,businessDue,orderReceipt,businessCash,recordWork,saveSalary,paySalary,correctSalary,salaryDraft,monthlyBusiness,walletParts,validateBusiness,cloudSubscribe,cloudSnapshot:()=>cloudState}});
 })(window);

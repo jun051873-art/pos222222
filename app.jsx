@@ -136,36 +136,39 @@ function CloudStatus(){const state=React.useSyncExternalStore(SalonStore.cloudSu
             );
         };
 
-        const QuickCustomerForm = ({ onSave, onCancel, stylists = [] }) => {
-            const [form, setForm] = useState({ name: '', phone: '', notes: '', preferredStylistId: '', gender: '女' });
+        const QuickCustomerForm = ({ name, gender, onSave, onCancel }) => {
+            const { showToast } = React.useContext(SalonContext);
+            const [form, setForm] = useState({ name, phone: '', gender });
+            const [confirmed, setConfirmed] = useState(false);
+            const [saving, setSaving] = useState(false);
+            const runSave = useSaveGuard();
+            const submit = () => runSave(async () => {
+                if (!confirmed) return;
+                setSaving(true);
+                try {
+                    const customer = await SalonStore.saveCustomer(form, { confirmCreate: confirmed, requirePhone: true });
+                    onSave(customer);
+                } catch (error) {
+                    showToast(error.message, 'error');
+                } finally {
+                    setSaving(false);
+                }
+            });
             return (
+                <Modal title="轉為會員" onClose={() => { if (!saving) onCancel(); }}>
                 <div className="space-y-4">
-                    <div className="grid grid-cols-1 gap-4">
-<input type="text" className="input-field" placeholder="姓名" value={form.name} onChange={e => setForm({...form, name: e.target.value})}/>                        <div className="flex gap-2">
-<input type="text" className="input-field flex-1" placeholder="電話" value={form.phone} onChange={e => setForm({...form, phone: e.target.value})}/>                            <select className="input-field w-24" value={form.gender} onChange={e => setForm({...form, gender: e.target.value})}>
-                                <option value="女">女客</option>
-                                <option value="男">男客</option>
-                                <option value="兒童">兒童</option>
-                            </select>
-                        </div>
-                        <div className="border p-2 rounded-lg bg-slate-50">
-                            <label className="text-xs font-bold text-slate-500 mb-1 block">專屬設計師 (歸戶用)</label>
-                            <select
-                                className="input-field"
-                                value={form.preferredStylistId}
-                                onChange={e => setForm({...form, preferredStylistId: e.target.value})}
-                            >
-                                <option value="">未指定 (全店客人)</option>
-                                {stylists.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                            </select>
-                        </div>
-                        <textarea className="input-field" placeholder="備註" rows="3" value={form.notes} onChange={e => setForm({...form, notes: e.target.value})}/>
-                    </div>
+                    <label className="block">姓名<input className="input-field" value={form.name} disabled={saving} onChange={e => setForm({...form, name: e.target.value})}/></label>
+                    <label className="block">電話<input type="tel" className="input-field" value={form.phone} disabled={saving} onChange={e => setForm({...form, phone: e.target.value})}/></label>
+                    <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={confirmed} disabled={saving} onChange={e => setConfirmed(e.target.checked)}/>
+                        確認新增顧客資料
+                    </label>
                     <div className="flex gap-3 pt-2">
-                        <button onClick={() => onSave(form)} className="btn btn-primary flex-1">建立</button>
-                        <button onClick={onCancel} className="btn btn-secondary flex-1">取消</button>
+                        <button type="button" disabled={!confirmed || saving} onClick={submit} className="btn btn-primary flex-1">建立會員</button>
+                        <button type="button" disabled={saving} onClick={onCancel} className="btn btn-secondary flex-1">取消</button>
                     </div>
                 </div>
+                </Modal>
             );
         };
 
@@ -299,7 +302,7 @@ const isSyncing = false; // 將狀態改為常數，永遠鎖定在 false
                         <nav className="flex-1 p-4 space-y-2">
                             {[ {id:'pos', icon:CreditCard, label:'收銀開單'}, {id:'orders', icon:ClipboardList, label:'查單管理'}, {id:'report', icon:Activity, label:'營運報表'}, {id:'customers', icon:User, label:'顧客資料'}, {id:'staff', icon:UserCog, label:'人員管理'}, {id:'inventory', icon:Box, label:'商品庫存'}, {id:'settings', icon:Settings, label:'系統設定'}, {id:'ownSalary',icon:User,label:'我的薪資'}, {id:'salary',icon:UserCog,label:'薪資管理'} ].filter(item=>access.allowed(item.id)&&(settings.access?.enabled||!['ownSalary','salary'].includes(item.id))).map(item=>(<button key={item.id} onClick={()=>setActiveTab(item.id)} className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all font-bold ${activeTab===item.id?'bg-indigo-50 text-indigo-600':'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`}><item.icon size={20}/>{item.label}</button>))}
                         </nav>
-                        <div className="p-4 border-t border-slate-100 text-xs text-center text-slate-400 font-medium">Salon POS · 1007.6</div>
+                        <div className="p-4 border-t border-slate-100 text-xs text-center text-slate-400 font-medium">Salon POS · 1007.7</div>
                     </aside>
 
                     {/* 手機版全螢幕選單 */}
@@ -355,7 +358,8 @@ const isSyncing = false; // 將狀態改為常數，永遠鎖定在 false
 
 
 const EditOrderModal = ({ order, onClose, onSave }) => {
-const {setCustomers,safeCustomers,showToast,safeStylists}=React.useContext(SalonContext);
+const {showToast,safeStylists}=React.useContext(SalonContext);
+    const [isAddingCustomer, setIsAddingCustomer] = useState(false);
 
     // 💡 關鍵：我們建立一個與外部完全分離的 Local State
     const [editReason,setEditReason]=useState('');const editAttempt=React.useRef(generateId());const [editBusy,setEditBusy]=useState(false);
@@ -380,19 +384,15 @@ const {setCustomers,safeCustomers,showToast,safeStylists}=React.useContext(Salon
         });
     }, []);
 
-    // ... (handleConvertToMember 保持原樣) ...
-    const handleConvertToMember = async () => {
-        const inputName = prompt('請輸入新會員姓名：', form.customerName || '');
-        if (!inputName) return;
-        const inputPhone = prompt(`請輸入 ${inputName} 的電話號碼：`);
-        if (!inputPhone) return;
-        const newId = generateId();
-        const newCustomer = { id: newId, name: inputName, phone: inputPhone, notes: '由查單介面轉入', visits: 0, totalSpend: 0, tags: [] };
-        if(safeCustomers.some(c=>(c.phone||'').replace(/\D/g,'')===inputPhone.replace(/\D/g,''))){showToast('已有相同電話的會員，請先核對','error');return;}
-        try{await setCustomers([...safeCustomers, newCustomer]);}catch{return;}
-        setForm({ ...form, customerId: newId, customerName: inputName });
-        showToast(`已成功建立會員：${newCustomer.name}`);
-    };
+    if (isAddingCustomer) return (
+        <QuickCustomerForm name={form.customerName || ''} gender={form.customerGender || '女'}
+            onCancel={() => setIsAddingCustomer(false)}
+            onSave={customer => {
+                setForm(previous => ({ ...previous, customerId: customer.id, customerName: customer.name }));
+                setIsAddingCustomer(false);
+                showToast(`已建立會員：${customer.name}`);
+            }}/>
+    );
 
     return (
         <Modal title={`編輯訂單 #${order.id.slice(0,8)}`} onClose={onClose} size="max-w-2xl">
@@ -404,7 +404,7 @@ const {setCustomers,safeCustomers,showToast,safeStylists}=React.useContext(Salon
                     <div>
                         <div className="flex justify-between items-end mb-1">
                             <label className="text-xs font-bold text-slate-500">顧客姓名</label>
-                            {!form.customerId && (<button onClick={handleConvertToMember} className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded hover:bg-indigo-700">轉為會員</button>)}
+                            {!form.customerId && (<button onClick={() => setIsAddingCustomer(true)} className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded hover:bg-indigo-700">轉為會員</button>)}
                         </div>
                         <input type="text" className="input-field" value={form.customerName || ''} onChange={e => setForm({...form, customerName: e.target.value})} disabled={!!form.customerId}/>
                     </div>
@@ -698,10 +698,13 @@ const {safeCustomers,setCustomers,showToast,confirmAction,safeStylists,safeSetti
                 });
 
                 const handleSave = async () => {
-                    const name=(editForm.name||'').trim(),phone=(editForm.phone||'').trim();
-                    if(!name){showToast('請填寫顧客姓名','error');return;}
-                    if(phone&&safeCustomers.some(c=>c.id!==editForm.id&&(c.phone||'').replace(/\D/g,'')===phone.replace(/\D/g,''))){showToast('已有相同電話的顧客，請先核對既有資料','error');return;}
-                    try{await setCustomers(prev=>editForm.id?prev.map(c=>c.id===editForm.id?{...editForm,name,phone}:c):[...prev,{...editForm,name,phone,id:generateId(),visits:0,totalSpend:0,tags:[]}]);setIsEditing(false);showToast('顧客資料已儲存');}catch{}
+                    try {
+                        await SalonStore.saveCustomer(editForm, { confirmCreate: !editForm.id });
+                        setIsEditing(false);
+                        showToast('顧客資料已儲存');
+                    } catch (error) {
+                        showToast(error.message, 'error');
+                    }
                 };
 
                 const handleDeleteCustomer = (id) => {
@@ -860,7 +863,7 @@ const {setStylists,safeStylists,showToast,confirmAction,safeSettings}=React.useC
             };
 
 const POSView = () => {
-const {safeStylists,safeSettings,getThemeClasses,showToast,safeCustomers,safeServices,setPendingOrders,safePendingOrders,setTransactions,safeTransactions,setServices,setInventoryLogs,safeInventoryLogs,setCustomers,safeExpenses,confirmAction}=React.useContext(SalonContext);
+const {safeStylists,safeSettings,getThemeClasses,showToast,safeCustomers,safeServices,setPendingOrders,safePendingOrders,setTransactions,safeTransactions,setServices,setInventoryLogs,safeInventoryLogs,safeExpenses,confirmAction}=React.useContext(SalonContext);
 
             const [initialDraft]=useState(()=>SalonStore.draftRead()||{});
             const [cart, setCart] = useState(initialDraft.cart||[]);
@@ -906,9 +909,12 @@ const {safeStylists,safeSettings,getThemeClasses,showToast,safeCustomers,safeSer
 
             // 精準過濾會員：當輸入框有字時才觸過濾
             const filteredCustomers = useMemo(() => {
-                if (!custSearch.trim()) return [];
+                const query = custSearch.trim();
+                if (!query) return [];
+                const phone = SalonStore.customerPhoneKey(query);
                 return safeCustomers.filter(c =>
-                    (c.name || '').includes(custSearch.trim()) || (c.phone || '').includes(custSearch.trim())
+                    c.name.includes(query) || c.phone.includes(query) ||
+                    (phone && /^[\d+() .-]+$/.test(query.normalize('NFKC')) && SalonStore.customerPhoneKey(c.phone).includes(phone))
                 );
             }, [safeCustomers, custSearch]);
 
@@ -967,7 +973,17 @@ const {safeStylists,safeSettings,getThemeClasses,showToast,safeCustomers,safeSer
 
             return (
                 <div className="pos-layout flex flex-col lg:flex-row h-full gap-4 p-4 overflow-hidden relative">
-                    {isAddingCustomer && <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"><div className="bg-white rounded-2xl w-full max-w-sm p-6 space-y-4 shadow-xl"><h3 className="font-bold text-lg">快速新增顧客</h3><QuickCustomerForm stylists={safeStylists} onSave={async (data) => { const newCust = { id: generateId(), ...data, visits: 0, totalSpend: 0, tags: [] }; try{await setCustomers([...safeCustomers, newCust]);}catch{return;} setSelectedCustomer(newCust); setIsAddingCustomer(false); }} onCancel={() => setIsAddingCustomer(false)}/></div></div>}
+                    {isAddingCustomer && (
+                        <QuickCustomerForm name={adHocCustomerName} gender={adHocGender}
+                            onCancel={() => setIsAddingCustomer(false)}
+                            onSave={customer => {
+                                setSelectedCustomer(customer);
+                                setAdHocCustomerName('');
+                                setCustSearch('');
+                                setIsAddingCustomer(false);
+                                showToast(`已建立會員：${customer.name}`);
+                            }}/>
+                    )}
 
                     {showPending && (
                         <Modal title="暫存單據 (掛單)" onClose={()=>setShowPending(false)} size="max-w-lg">
@@ -990,6 +1006,7 @@ const {safeStylists,safeSettings,getThemeClasses,showToast,safeCustomers,safeSer
                                 </div>
                                 <div className="text-left text-sm text-slate-500 bg-slate-50 p-3 rounded-lg border space-y-1">
                                     <div>客名：<span className="font-bold text-slate-700">{selectedCustomer ? selectedCustomer.name : (adHocCustomerName || '散客')}</span></div>
+                                    <div>{selectedCustomer ? '計入既有會員消費' : '散客姓名僅保留在這張單據'}</div>
                                     <div>主設計師：<span className="font-bold text-slate-700">{safeStylists.find(s=>s.id===selectedStylist)?.name || '未指定'}</span></div>
                                 </div>
                                 <div className="space-y-2 pt-2">
@@ -1171,28 +1188,7 @@ if (c.preferredStylistId && safeStylists.some(s=>String(s.id)===String(c.preferr
         {!selectedCustomer && (
             <button
                 type="button"
-                onClick={async () => {
-                    const name = prompt('請輸入新會員姓名：', adHocCustomerName);
-                    if (!name) return;
-                    const phone = prompt('請輸入電話號碼：');
-                    if (!phone) return;
-
-                    const newCust = {
-                        id: generateId(),
-                        name,
-                        phone,
-                        gender: adHocGender,
-                        notes: '快速轉會員',
-                        visits: 0,
-                        totalSpend: 0,
-                        tags: []
-                    };
-                    if(safeCustomers.some(c=>(c.phone||'').replace(/\D/g,'')===phone.replace(/\D/g,''))){showToast('已有相同電話會員，請用搜尋選取','error');return;}
-                    try{await setCustomers([...safeCustomers, newCust]);}catch{return;}
-                    setSelectedCustomer(newCust);
-                    setAdHocCustomerName('');
-                    showToast(`已成功將 [${name}] 轉為會員`);
-                }}
+                onClick={() => setIsAddingCustomer(true)}
                 className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded hover:bg-indigo-700 font-bold flex items-center gap-1"
             >
                 <UserPlus size={10}/> 轉為會員
